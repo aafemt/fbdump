@@ -130,7 +130,7 @@ namespace Database
 	{
 		std::string result;
 		bool first = true;
-		auto addName = [&](const char* name)
+		const auto addName = [&](const char* name)
 		{
 			if (!first)
 			{
@@ -504,6 +504,49 @@ namespace Database
 				}
 			}
 		}
+
+		struct page_inv_page
+		{
+			Ods::pag pip_header;
+			uint32_t pip_min;				// Lowest (possible) free page
+			uint32_t pip_extent;			// Lowest free extent
+			uint32_t pip_used;				// Number of pages allocated from this PIP page
+			uint8_t pip_bits[1];			// Bitmap of allocated pages
+		};
+		void dumpPIP(const unsigned char* buffer)
+		{
+			static unsigned pipSequence = 0;
+			static const unsigned bytes = pageSize - offsetof(page_inv_page, pip_bits);
+			static const unsigned bits = bytes * 8;
+			printf("\tSequence\t%u\n", pipSequence);
+			printf("\tLowest free Page\t %u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_min) + pipSequence * bits));
+			printf("\tLowest free extent\t%u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_extent) + pipSequence * bits));
+			printf("\tAllocated pages\t%u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_used)));
+			printf("\tAllocation map (U - Used, F - Free):\n");
+			for (unsigned i = 0; i < bytes; i += 4)
+			{
+				printf("\t%10u: ", pipSequence * bits + i * 8);
+				const auto dumpByte = [](const unsigned char *b)
+				{
+					for (int j = 0; j < 8; ++j)
+					{
+						if (*b & (1 << j))
+						{
+							printf("F");
+						}
+						else
+						{
+							printf("U");
+						}
+					}
+				};
+				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i);
+				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i + 1);
+				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i + 2);
+				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i + 3);
+				printf("\n");
+			}
+		}
 	};
 
 	// Specific to Firebird 5 ODS 13
@@ -597,6 +640,11 @@ namespace Database
 				case Ods::pag_header:
 					{
 						dumper->dumpHeader(buffer.get());
+						break;
+					}
+				case Ods::pag_pages:
+					{
+						dumper->dumpPIP(buffer.get());
 						break;
 					}
 				default:
