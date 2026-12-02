@@ -519,33 +519,63 @@ namespace Database
 			static const unsigned bytes = pageSize - offsetof(page_inv_page, pip_bits);
 			static const unsigned bits = bytes * 8;
 			printf("\tSequence\t%u\n", pipSequence);
-			printf("\tLowest free Page\t %u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_min) + pipSequence * bits));
+			printf("\tLowest free Page\t%u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_min) + pipSequence * bits));
 			printf("\tLowest free extent\t%u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_extent) + pipSequence * bits));
-			printf("\tAllocated pages\t%u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_used)));
-			printf("\tAllocation map (U - Used, F - Free):\n");
-			for (unsigned i = 0; i < bytes; i += 4)
+			printf("\tAllocated pages\t\t%u\n", f.gatherInt32(buffer + offsetof(page_inv_page, pip_used)));
+			printf("\tAllocation map (U - Used, F - Free):");
+			for (unsigned i = 0, col = 0; i < bytes; ++i)
 			{
-				printf("\t%10u: ", pipSequence * bits + i * 8);
-				const auto dumpByte = [](const unsigned char *b)
+				if (col == 0)
 				{
-					for (int j = 0; j < 8; ++j)
+					printf("\n\t%10u: ", pipSequence * bits + i * 8);
+				}
+				const unsigned char byte = *(buffer + offsetof(page_inv_page, pip_bits) + i);
+				for (int bit = 0; bit < 8; ++bit)
+				{
+					if (byte & (1 << bit))
 					{
-						if (*b & (1 << j))
-						{
-							printf("F");
-						}
-						else
-						{
-							printf("U");
-						}
+						printf("F");
 					}
-				};
-				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i);
-				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i + 1);
-				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i + 2);
-				dumpByte(buffer + offsetof(page_inv_page, pip_bits) + i + 3);
-				printf("\n");
+					else
+					{
+						printf("U");
+					}
+				}
+				if (++col > 7)
+				{
+					col = 0;
+				}
 			}
+			printf("\n");
+		}
+
+		struct scns_page
+		{
+			Ods::pag scn_header;
+			uint32_t scn_sequence;			// Sequence number in page space
+			uint32_t scn_pages[1];			// SCN's vector
+		};
+		void dumpSCN(const unsigned char* buffer)
+		{
+			uint32_t sequence = f.gatherInt32(buffer + offsetof(scns_page, scn_sequence));
+			printf("\tSequence\t%u\n", sequence);
+			printf("\tSCN list:");
+			static const unsigned scns = (pageSize - offsetof(scns_page, scn_pages)) / sizeof(uint32_t);
+			const unsigned char* p = buffer + offsetof(scns_page, scn_pages);
+			for (unsigned i = 0, col = 0; i < scns; ++i)
+			{
+				if (col == 0)
+				{
+					printf("\n\t%10u: ", sequence * scns + i);
+				}
+				printf("%10u", f.gatherInt32(p));
+				p += sizeof(uint32_t);
+				if (++col > 5)
+				{
+					col = 0;
+				}
+			}
+			printf("\n");
 		}
 	};
 
@@ -645,6 +675,11 @@ namespace Database
 				case Ods::pag_pages:
 					{
 						dumper->dumpPIP(buffer.get());
+						break;
+					}
+				case Ods::pag_scns:
+					{
+						dumper->dumpSCN(buffer.get());
 						break;
 					}
 				default:
