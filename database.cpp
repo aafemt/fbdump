@@ -339,6 +339,44 @@ namespace Database
 		return result;
 	}
 
+	static const std::string decodeDPFlags(unsigned char flags)
+	{
+		std::string result;
+		bool first = true;
+		const auto addName = [&](const char* name)
+		{
+			if (!first)
+			{
+				result += ',';
+			}
+			else
+			{
+				first = false;
+			}
+			result += name;
+		};
+
+		for (int i = 0; i < 8; ++i)
+		{
+			if (flags & (1 << i))
+			{
+				static constexpr const char* const flagNames[8] =
+				{
+					"full",
+					"LOB",
+					"swept",
+					"secondary",
+					"empty",
+					"reseved",
+					"unknown",
+					"unknown"
+				};
+				addName(flagNames[i]);
+			}
+		}
+		return result;
+	}
+
 	// For common pieces among versions
 	struct OdsDumper
 	{
@@ -577,6 +615,41 @@ namespace Database
 			}
 			printf("\n");
 		}
+
+		struct pointer_page
+		{
+			Ods::pag ppg_header;
+			uint32_t ppg_sequence;		// Sequence number in relation
+			uint32_t ppg_next;			// Next pointer page in relation
+			uint16_t ppg_count;			// Number of slots active
+			uint16_t ppg_relation;		// Relation id
+			uint16_t ppg_min_space;		// Lowest slot with space available
+			uint32_t ppg_page[1];		// Data page vector
+		};
+		void dumpPP(const unsigned char* buffer)
+		{
+			// Because number of bits in page flags is 8, there is no need to count bits af Firebird does, just count bytes
+			static const unsigned maxCount = ((pageSize - offsetof(pointer_page, ppg_page)) / (sizeof(uint32_t) + 1)) & (~7);
+
+			printf("\tSequence\t%u\n", f.gatherInt32(buffer + offsetof(pointer_page, ppg_sequence)));
+			printf("\tNext PP\t%u\n", f.gatherInt32(buffer + offsetof(pointer_page, ppg_next)));
+			uint32_t count = f.gatherInt16(buffer + offsetof(pointer_page, ppg_count));
+			printf("\tActive slots\t%u/%u\n", count, maxCount);
+			if (count > maxCount)
+			{
+				fprintf(stderr, "Number of used slots on pointer page %u is %u that is bigger than allowed %u\n", f.gatherInt32(buffer + offsetof(pointer_page, ppg_header.pag_pageno)), count, maxCount);
+				count = maxCount;
+			}
+			printf("\tRelation ID\t%u\n", f.gatherInt16(buffer + offsetof(pointer_page, ppg_relation)));
+			printf("\tFirst slot with space\t%u\n", f.gatherInt16(buffer + offsetof(pointer_page, ppg_min_space)));
+
+			// Flags are gathered at the end, right after array of page numbers
+			const unsigned char* flags = buffer + offsetof(pointer_page, ppg_page) + maxCount * sizeof(uint32_t);
+			for (unsigned i = 0; i < count; ++i)
+			{
+				printf("\t%5u:\t%u, flags %u (%s)\n", i, f.gatherInt32(buffer + offsetof(pointer_page, ppg_page) + i * sizeof(uint32_t)), flags[i], decodeDPFlags(flags[i]).c_str());
+			}
+		}
 	};
 
 	// Specific to Firebird 5 ODS 13
@@ -680,6 +753,11 @@ namespace Database
 				case Ods::pag_scns:
 					{
 						dumper->dumpSCN(buffer.get());
+						break;
+					}
+				case Ods::pag_pointer:
+					{
+						dumper->dumpPP(buffer.get());
 						break;
 					}
 				default:
