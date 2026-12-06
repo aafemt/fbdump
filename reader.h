@@ -41,4 +41,5 @@ struct Reader
 	// This routine returns signed value as portable_integer does
 	long long gatherInt(const unsigned char* from, unsigned length) const;
 	void gatherUUID(const unsigned char* from, UUID& to) const;
+	float gatherFloat(const unsigned char* from) const;
 };

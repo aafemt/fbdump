@@ -329,6 +329,15 @@ constexpr bool checkList()
 
 static_assert(checkList(), "Wrong detection of charset assured");
 
+const char* getCharsetName(unsigned charset)
+{
+	if (charset < std::size(CharSetList))
+	{
+		return CharSetList[charset].name;
+	}
+	return nullptr;
+}
+
 bool convertToUtf8(const unsigned char* from, size_t length, std::string& to, unsigned charset)
 {
 	if (length == 0)

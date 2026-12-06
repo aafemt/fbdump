@@ -9,6 +9,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "charsets.h"
 #include "database.h"
 #include "format.h"
 #include "static_exception.h"
@@ -124,6 +125,48 @@ namespace Database
 		static char buffer[20];
 		sprintf(buffer, "Unknown (%u)", value);
 		return buffer;
+	}
+
+	static const char* decodeIndexType(uint16_t value)
+	{
+		static constexpr const char* const names[] =
+		{
+			"numeric",	// 0
+			"string",	// 1
+			"old timestamp",	// 2
+			"byte array",	// 3
+			"metadata",	// 4
+			"date",	// 5
+			"time",	// 6
+			"timestamp",	// 7
+			"64 bits numeric",	// 8
+			"boolean",	// 9
+			"decimal",	// 10
+			"time with time zone",	// 11
+			"timestamp with time zone",	// 12
+			"bcd"	// 13
+		};
+		if (value < std::size(names))
+		{
+			return names[value];
+		}
+
+		// Firebird starts INTL index types from 64 but always adds ridiculous offset to it.
+		// Are some user-defined ttypes supposed to be negative?..
+		constexpr uint16_t idx_offset_intl_range = 0x7FFF + 64;
+		if (value >= idx_offset_intl_range)
+		{
+			const char* charsetName = getCharsetName(value - idx_offset_intl_range);
+			if (charsetName != nullptr)
+			{
+				return charsetName;
+			}
+		}
+
+		static char buffer[20];
+		sprintf(buffer, "unknown (%u)", value);
+		return buffer;
+
 	}
 
 	static const std::string decodeFlags(uint8_t pageType, uint8_t flags)
@@ -369,6 +412,44 @@ namespace Database
 					"empty",
 					"reseved",
 					"unknown",
+					"unknown"
+				};
+				addName(flagNames[i]);
+			}
+		}
+		return result;
+	}
+
+	static const std::string decodeIRTFlags(unsigned char flags)
+	{
+		std::string result;
+		bool first = true;
+		const auto addName = [&](const char* name)
+		{
+			if (!first)
+			{
+				result += ',';
+			}
+			else
+			{
+				first = false;
+			}
+			result += name;
+		};
+
+		for (int i = 0; i < 8; ++i)
+		{
+			if (flags & (1 << i))
+			{
+				static constexpr const char* const flagNames[8] =
+				{
+					"unique",
+					"descending",
+					"in progress",
+					"foreign",
+					"primary",
+					"expression",
+					"conditional",
 					"unknown"
 				};
 				addName(flagNames[i]);
@@ -650,6 +731,70 @@ namespace Database
 				printf("\t%5u:\t%u, flags %u (%s)\n", i, f.gatherInt32(buffer + offsetof(pointer_page, ppg_page) + i * sizeof(uint32_t)), flags[i], decodeDPFlags(flags[i]).c_str());
 			}
 		}
+
+		struct index_root_page
+		{
+			Ods::pag irt_header;
+			uint16_t irt_relation;			// relation id (for consistency)
+			uint16_t irt_count;				// Number of indices
+			struct irt_repeat
+			{
+				uint32_t irt_root;				// page number of index root if irt_in_progress is NOT set, or
+												// highest 32 bit of transaction if irt_in_progress is set
+				uint32_t irt_transaction;		// transaction in progress (lowest 32 bits)
+
+				uint16_t irt_desc;				// offset to key descriptions
+				uint8_t irt_keys;				// number of keys in index
+				uint8_t irt_flags;
+
+			} irt_rpt[1];
+
+			struct irtd
+			{
+				uint16_t irtd_field;
+				uint16_t irtd_itype;
+				float irtd_selectivity;
+			};
+		};
+		static constexpr uint16_t irt_unique		= 1;
+		static constexpr uint16_t irt_descending	= 2;
+		static constexpr uint16_t irt_in_progress	= 4;
+		static constexpr uint16_t irt_foreign		= 8;
+		static constexpr uint16_t irt_primary		= 16;
+		static constexpr uint16_t irt_expression	= 32;
+		static constexpr uint16_t irt_condition		= 64;
+		void dumpIndexRoot(const unsigned char* buffer)
+		{
+			printf("\tRelation ID\t%u\n", f.gatherInt16(buffer + offsetof(index_root_page, irt_relation)));
+			unsigned count = f.gatherInt16(buffer + offsetof(index_root_page, irt_count));
+			printf("\tNumber of indices\t%u\n", count);
+			for (unsigned i = 0; i < count; ++i)
+			{
+				unsigned long long transaction = f.gatherInt32(buffer + offsetof(index_root_page, irt_rpt) + i * sizeof(index_root_page::irt_repeat) + offsetof(index_root_page::irt_repeat, irt_transaction));
+				unsigned root = f.gatherInt32(buffer + offsetof(index_root_page, irt_rpt) + i * sizeof(index_root_page::irt_repeat) + offsetof(index_root_page::irt_repeat, irt_root));
+				uint8_t flags = buffer[offsetof(index_root_page, irt_rpt) + i * sizeof(index_root_page::irt_repeat) + offsetof(index_root_page::irt_repeat, irt_flags)];
+				printf("\t%5u:\tFlags\t%u (%s)\n", i, flags, decodeIRTFlags(flags).c_str());
+				if (flags & irt_in_progress)
+				{
+					printf("\t\tTransaction\t%llu\n", transaction);
+				}
+				else
+				{
+					printf("\t\tRoot page\t%u\n", root);
+				}
+				unsigned keys = buffer[offsetof(index_root_page, irt_rpt) + i * sizeof(index_root_page::irt_repeat) + offsetof(index_root_page::irt_repeat, irt_keys)];
+				unsigned offset = f.gatherInt16(buffer + offsetof(index_root_page, irt_rpt) + i * sizeof(index_root_page::irt_repeat) + offsetof(index_root_page::irt_repeat, irt_desc));
+				printf("\t\tNumber of keys\t%u, offset %u\n", keys, offset);
+
+				for (unsigned k = 0; k < keys; ++k)
+				{
+					const unsigned char* descriptor = buffer + offset;
+					unsigned type = f.gatherInt16(descriptor + offsetof(index_root_page::irtd, irtd_itype));
+					printf("\t\t%5u\tfield %u, type %u (%s), selectivity %f\n", k, f.gatherInt16(descriptor + offsetof(index_root_page::irtd, irtd_field)),
+								type, decodeIndexType(type), f.gatherFloat(descriptor + offsetof(index_root_page::irtd, irtd_selectivity)));
+				}
+			}
+		}
 	};
 
 	// Specific to Firebird 5 ODS 13
@@ -758,6 +903,11 @@ namespace Database
 				case Ods::pag_pointer:
 					{
 						dumper->dumpPP(buffer.get());
+						break;
+					}
+				case Ods::pag_root:
+					{
+						dumper->dumpIndexRoot(buffer.get());
 						break;
 					}
 				default:

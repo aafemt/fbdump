@@ -166,6 +166,20 @@ void Reader::gatherInt128(const unsigned char* from, FB_I128& to) const
 	}
 }
 
+float Reader::gatherFloat(const unsigned char* from) const
+{
+	uint32_t tmp = *reinterpret_cast<const uint32_t*>(from);
+	static_assert(sizeof(tmp) == sizeof(float));
+	static_assert(alignof(tmp) >= alignof(float));
+	if (endianness != __BYTE_ORDER__)
+	{
+		tmp = __builtin_bswap32(tmp);
+	}
+	float result;
+	memmove(&result, &tmp, sizeof(result));
+	return result;
+}
+
 long long Reader::gatherInt(const unsigned char* from, unsigned length) const
 {
 	switch (length)
